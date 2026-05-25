@@ -144,6 +144,7 @@ body{
    Albüm kartı
 ========================================================= */
 .album{
+  position:relative;
   width:var(--size); height:var(--size);
   border-radius:var(--radius); overflow:hidden;
   box-shadow:var(--shadow); cursor:pointer;
@@ -307,5 +308,40 @@ body.no-scroll { overscroll-behavior: none; }
   background-repeat: no-repeat;
 }
 
-/* Error message style */
-.error{ color:#fca5a5; margin:12px auto; text-align:center; font-size:.95rem; }
+/* Error / empty message style */
+.error,.empty-state{ color:#fca5a5; margin:12px auto; text-align:center; font-size:.95rem; }
+
+/* Admin */
+.admin-body{ min-height:100%; background:#0f1115; color:#f7f7f8; }
+.admin-shell{ width:min(1120px, calc(100% - 32px)); margin:0 auto; padding:32px 0; }
+.admin-topbar{ display:flex; justify-content:space-between; align-items:center; gap:16px; margin-bottom:24px; }
+.admin-topbar h1{ margin:0; font-size:clamp(24px,4vw,38px); }
+.admin-card{ background:#171a21; border:1px solid rgba(255,255,255,.09); border-radius:8px; padding:18px; box-shadow:0 14px 40px rgba(0,0,0,.22); }
+.admin-grid{ display:grid; grid-template-columns:minmax(280px, 420px) 1fr; gap:18px; align-items:start; }
+.admin-form{ display:grid; gap:12px; }
+.admin-form label{ display:grid; gap:6px; font-size:.9rem; color:rgba(255,255,255,.78); }
+.admin-form input,.admin-form textarea{
+  width:100%; border:1px solid rgba(255,255,255,.12); border-radius:6px;
+  background:#0f1115; color:#fff; padding:10px 12px; font:inherit;
+}
+.admin-form textarea{ min-height:92px; resize:vertical; }
+.admin-actions{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+.admin-button{
+  border:0; border-radius:6px; padding:10px 14px; background:#38bdf8; color:#071016;
+  font-weight:700; cursor:pointer;
+}
+.admin-button.secondary{ background:#2a2f3a; color:#fff; }
+.admin-button.danger{ background:#f87171; color:#180606; }
+.admin-button:disabled{ opacity:.55; cursor:not-allowed; }
+.admin-list{ display:grid; gap:10px; }
+.admin-row{
+  display:grid; grid-template-columns:54px 1fr auto; gap:12px; align-items:center;
+  padding:10px; border:1px solid rgba(255,255,255,.08); border-radius:8px; background:#11141a;
+}
+.admin-row img{ width:54px; height:54px; object-fit:cover; border-radius:6px; background:#0a0a0a; }
+.admin-row strong,.admin-row span{ display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.admin-row span{ color:rgba(255,255,255,.68); font-size:.86rem; margin-top:2px; }
+.admin-message{ min-height:20px; color:#a7f3d0; font-size:.9rem; }
+.admin-message.error{ color:#fca5a5; }
+.hidden{ display:none !important; }
+@media (max-width:840px){ .admin-grid{ grid-template-columns:1fr; } .admin-topbar{ align-items:flex-start; flex-direction:column; } }

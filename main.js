@@ -1,34 +1,76 @@
-/* =============================
-   Album Grid — No-API Build
-   (Local JSON + local covers/* only)
-   → Float fiziği yok, sadece grid + mobilde sürükleyerek kapama.
-============================= */
+import { loadAlbums } from "./firebase-client.js";
+
 "use strict";
 
-/* === Global DOM refs === */
-let stage, panel, panelTitle, panelContent, panelCloseBtn;
+let stage;
+let panel;
+let panelTitle;
+let panelContent;
+let panelCloseBtn;
+let albumIndex = new Map();
+let lastFocused = null;
 
-/* === Yardımcılar === */
-function slugify(s){
-  return String(s||"").toLowerCase()
-    .normalize("NFD").replace(/[\u0300-\u036f]/g,"")
-    .replace(/&/g," and ").replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"");
+function slugify(value) {
+  return String(value || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
 }
-function albumHash(artist,title){ return `#/${slugify(artist)}/${slugify(title)}`; }
 
-/* =============================
-   Panel open/close
-============================= */
-let __lastFocused = null;
+function albumHash(album) {
+  return `#/${slugify(album.artist)}/${album.slug || slugify(album.title)}`;
+}
 
-function ensureHeaderYearNode(){
+function text(tagName, value, className) {
+  const el = document.createElement(tagName);
+  if (className) el.className = className;
+  el.textContent = value || "";
+  return el;
+}
+
+function createExternalUrl(baseUrl, artist, title) {
+  const q = encodeURIComponent(`${artist} ${title}`);
+  return baseUrl.replace("{q}", q);
+}
+
+function cacheImage(url) {
+  if (!url) return Promise.resolve();
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  img.src = url;
+  if (img.decode) return img.decode().catch(() => {});
+  return new Promise((resolve) => {
+    img.onload = resolve;
+    img.onerror = resolve;
+  });
+}
+
+function setLoading(isLoading) {
+  const loader = document.getElementById("loader");
+  if (loader) loader.style.display = isLoading ? "flex" : "none";
+}
+
+function setStatus(message) {
+  const existing = document.querySelector(".error, .empty-state");
+  existing?.remove();
+  if (!message) return;
+  const p = document.createElement("p");
+  p.className = "empty-state";
+  p.setAttribute("role", "status");
+  p.textContent = message;
+  document.getElementById("loader")?.insertAdjacentElement("afterend", p);
+}
+
+function ensureHeaderYearNode() {
   const headerEl = panel?.querySelector("header");
-  if(!headerEl) return null;
+  if (!headerEl) return null;
 
-  // Sol sütun oluştur
   let left = headerEl.querySelector(".head-left");
   const closeBtn = panel.querySelector("#panelClose");
-  if(!left){
+  if (!left) {
     left = document.createElement("div");
     left.className = "head-left";
     left.style.display = "flex";
@@ -36,770 +78,417 @@ function ensureHeaderYearNode(){
     left.style.gap = "2px";
     headerEl.insertBefore(left, closeBtn || null);
   }
-  // Başlığı sola taşı
-  if(panelTitle && panelTitle.parentElement !== left){
+
+  if (panelTitle && panelTitle.parentElement !== left) {
     left.insertBefore(panelTitle, left.firstChild || null);
   }
-  // Yıl satırı
+
   let meta = document.getElementById("panelMetaLine");
-  if(!meta){
+  if (!meta) {
     meta = document.createElement("div");
     meta.id = "panelMetaLine";
     meta.className = "meta-line";
-    meta.style.margin = "2px 0 0 0";
-    meta.style.fontSize = ".9rem";
-    meta.style.opacity  = ".7";
     left.appendChild(meta);
-  }else if(meta.parentElement !== left){
+  } else if (meta.parentElement !== left) {
     left.appendChild(meta);
   }
   return meta;
 }
 
-function closePanel(){
-  if(!panel) return;
+function closePanel() {
+  if (!panel) return;
   panel.classList.remove("open");
   panel.style.transform = "";
   panel.style.transition = "";
   document.getElementById("panelOverlay")?.classList.remove("open");
-  document.body.classList.remove('no-scroll');
-  if(location.hash) history.replaceState(null,"",location.pathname+location.search+"#/");  
-  try{ if (window.innerWidth < 768) { __lastFocused?.focus?.({ preventScroll: true }); } }catch{}
+  document.body.classList.remove("no-scroll");
+  if (location.hash) history.replaceState(null, "", `${location.pathname}${location.search}#/`);
+  lastFocused?.focus?.({ preventScroll: true });
 }
 
-/* === Kapaktan renk çıkarma (ColorThief varsa) === */
 function applyPanelBackground(img, panelEl) {
   try {
-    if (typeof ColorThief === "undefined") return;
+    if (typeof ColorThief === "undefined" || !img?.naturalWidth) return;
     const ct = new ColorThief();
-    let palette = [];
-    try { palette = ct.getPalette(img, 6) || []; } catch (_) {}
-    let base = null;
-    try { base = ct.getColor(img); } catch (_) { base = null; }
-
-    const c1 = palette[0] || base || [34,34,34];
-    const c2 = palette[1] || c1;
-    const c3 = palette[2] || c2;
-
-    const dim = (c) => {
-      const [r,g,b] = c;
-      const L = 0.2126*r + 0.7152*g + 0.0722*b;
-      const k = L > 180 ? 0.75 : 0.9;
-      return [Math.round(r*k), Math.round(g*k), Math.round(b*k)];
+    const palette = ct.getPalette(img, 6) || [];
+    const base = ct.getColor(img) || [34, 34, 34];
+    const [c1, c2, c3] = [palette[0] || base, palette[1] || base, palette[2] || base];
+    const dim = ([r, g, b]) => {
+      const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const k = luminance > 180 ? 0.75 : 0.9;
+      return [Math.round(r * k), Math.round(g * k), Math.round(b * k)];
     };
-
-    const d1 = dim(c1), d2 = dim(c2), d3 = dim(c3);
+    const d1 = dim(c1);
+    const d2 = dim(c2);
+    const d3 = dim(c3);
     panelEl.style.setProperty(
       "--panel-gradient",
-      `linear-gradient(135deg,
-        rgba(${d1[0]},${d1[1]},${d1[2]},0.95) 0%,
-        rgba(${d2[0]},${d2[1]},${d2[2]},0.85) 60%,
-        rgba(${d3[0]},${d3[1]},${d3[2]},0.75) 100%)`
+      `linear-gradient(135deg, rgba(${d1[0]},${d1[1]},${d1[2]},0.95) 0%, rgba(${d2[0]},${d2[1]},${d2[2]},0.85) 60%, rgba(${d3[0]},${d3[1]},${d3[2]},0.75) 100%)`
     );
   } catch (_) {}
 }
 
-/* =============================
-   Custom Cursor (masaüstü) — opsiyonel
-============================= */
-(function(){
-  const isDesktopPointer = window.matchMedia('(pointer: fine)').matches;
-  if (!isDesktopPointer) return;
-
-  const cursor = document.getElementById('cursor');
-  if (!cursor) return;
-
-  document.body.classList.add('cursor-hide');
-
-  let x = window.innerWidth / 2, y = window.innerHeight / 2;
-  let cx = x, cy = y;
-  const CURSOR_EASE = 0.25;
-  const HOVER_SELECTOR = 'a, button, .album, [role="button"], .play-button';
-
-  function onMouseMove(e){ x = e.clientX; y = e.clientY; cursor.classList.add('is-visible'); cursor.classList.remove('is-hidden'); }
-  function onMouseEnter(){ cursor.classList.add('is-visible'); cursor.classList.remove('is-hidden'); }
-  function onMouseLeave(){ cursor.classList.remove('is-visible'); cursor.classList.add('is-hidden'); }
-  function onMouseDown(){ cursor.classList.add('is-down'); }
-  function onMouseUp(){ cursor.classList.remove('is-down'); }
-
-  function toggleForTextTarget(e){
-    const el = e.target;
-    const isText = el.matches?.('input, textarea, select, [contenteditable="true"]') || el.closest?.('[contenteditable="true"]');
-    if (isText) { cursor.classList.add('is-hidden'); document.body.classList.remove('cursor-hide'); }
-    else        { cursor.classList.remove('is-hidden'); document.body.classList.add('cursor-hide'); }
-  }
-
-  function onOver(e){ if (e.target.closest(HOVER_SELECTOR)) cursor.classList.add('is-hover'); }
-  function onOut(e){ if (e.target.closest(HOVER_SELECTOR)) cursor.classList.remove('is-hover'); }
-
-  function loop(){
-    cx += (x - cx) * CURSOR_EASE;
-    cy += (y - cy) * CURSOR_EASE;
-    cursor.style.transform = `translate3d(${cx}px, ${cy}px, 0) translate(-50%,-50%)`;
-    requestAnimationFrame(loop);
-  }
-  requestAnimationFrame(loop);
-
-  window.addEventListener('mousemove', onMouseMove, { passive: true });
-  window.addEventListener('mouseenter', onMouseEnter, { passive: true });
-  window.addEventListener('mouseleave', onMouseLeave, { passive: true });
-  window.addEventListener('mousedown', onMouseDown, { passive: true });
-  window.addEventListener('mouseup', onMouseUp, { passive: true });
-
-  document.addEventListener('mouseover', onOver, { passive: true });
-  document.addEventListener('mouseout', onOut, { passive: true });
-  document.addEventListener('pointerdown', toggleForTextTarget, { passive: true });
-  document.addEventListener('pointermove', toggleForTextTarget, { passive: true });
-
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    cursor.style.transition = 'none';
-  }
-})();
-
-/* === Görsel cache (opsiyonel) === */
-const imageCache = new Map();
-function cacheImage(url) {
-  if (!url) return null;
-  if (imageCache.has(url)) return imageCache.get(url);
-  const im = new Image();
-  im.src = url;
-  imageCache.set(url, im);
-  return im;
+function makePlayButton(type, href, label) {
+  const a = document.createElement("a");
+  a.href = href;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  a.className = `play-button ${type}`;
+  a.setAttribute("aria-label", label);
+  return a;
 }
 
-/* =============================
-   Paneli JSON verisiyle aç
-============================= */
-function openPanelFromData(albumObj, cardEl){
-  __lastFocused = document.activeElement;
+function renderPanelContent(album, coverImg) {
+  panelContent.replaceChildren();
 
-  const panelEl   = document.getElementById("panel");
-  const overlayEl = document.getElementById("panelOverlay");
-  if (!albumObj || !panelEl || !panelContent || !panelTitle) return;
-
-  // Başlık + yıl
-  panelTitle.textContent = `${albumObj.artist} — ${albumObj.title}`;
-  const yearNode = ensureHeaderYearNode();
-  if (yearNode) yearNode.textContent = albumObj.year ? String(albumObj.year) : "";
-
-  // Kapak & platform linkleri
-  const imgUrl = albumObj.cover || "";
-  const q = encodeURIComponent(`${albumObj.artist} ${albumObj.title}`);
-  const spotifyUrl = albumObj.spotify || `https://open.spotify.com/search/${q}`;
-  const ytmusicUrl = albumObj.ytmusic || albumObj.yt || `https://music.youtube.com/search?q=${q}`;
-  const appleUrl   = albumObj.apple || `https://music.apple.com/search?term=${q}`;
-
-  // Tek <img id="panelCover">
-  let coverImg = panelContent.querySelector("#panelCover");
-  if (!coverImg) {
-    coverImg = document.createElement("img");
-    coverImg.id = "panelCover";
-    coverImg.className = "album-cover";
-    panelContent.prepend(coverImg);
-  }
-
-  // Skeleton
+  const skeleton = document.createElement("div");
+  skeleton.className = "panel-skeleton";
+  panelContent.append(skeleton, coverImg);
   coverImg.style.display = "none";
-  let skeleton = panelContent.querySelector(".panel-skeleton");
-  if (!skeleton) {
-    skeleton = document.createElement("div");
-    skeleton.className = "panel-skeleton";
-    coverImg.insertAdjacentElement("beforebegin", skeleton);
+  coverImg.crossOrigin = "anonymous";
+  coverImg.src = album.coverUrl || "";
+  coverImg.alt = album.title;
+
+  const spotifyUrl = album.spotify || createExternalUrl("https://open.spotify.com/search/{q}", album.artist, album.title);
+  const ytmusicUrl = album.ytmusic || createExternalUrl("https://music.youtube.com/search?q={q}", album.artist, album.title);
+  const appleUrl = album.apple || createExternalUrl("https://music.apple.com/search?term={q}", album.artist, album.title);
+
+  const buttons = document.createElement("div");
+  buttons.className = "play-buttons";
+  buttons.append(
+    makePlayButton("spotify", spotifyUrl, "Spotify"),
+    makePlayButton("yt", ytmusicUrl, "YouTube Music"),
+    makePlayButton("apple", appleUrl, "Apple Music")
+  );
+
+  const shareBtn = document.createElement("button");
+  shareBtn.className = "play-button share";
+  shareBtn.id = "panelShare";
+  shareBtn.type = "button";
+  shareBtn.title = "Paylaş";
+  shareBtn.setAttribute("aria-label", "Paylaş");
+  shareBtn.addEventListener("click", () => sharePanel(album));
+  buttons.appendChild(shareBtn);
+
+  panelContent.appendChild(buttons);
+
+  if (album.desc) {
+    const descTitle = text("h4", "Açıklama");
+    descTitle.style.marginTop = "16px";
+    panelContent.append(descTitle, text("p", album.desc));
   }
 
-  const tracksHtml = Array.isArray(albumObj.tracks) && albumObj.tracks.length
-    ? `<h4>Parçalar</h4><ol>${albumObj.tracks.map(t => `<li>${t}</li>`).join("")}</ol>`
-    : "";
+  if (album.tracks.length) {
+    const ol = document.createElement("ol");
+    album.tracks.forEach((track) => ol.appendChild(text("li", track)));
+    panelContent.append(text("h4", "Parçalar"), ol);
+  }
 
-  const extraHtml = `
-    <div class="play-buttons">
-      <a href="${spotifyUrl}" target="_blank" rel="noopener noreferrer" class="play-button spotify" aria-label="Spotify"></a>
-      <a href="${ytmusicUrl}" target="_blank" rel="noopener noreferrer" class="play-button yt" aria-label="YouTube Music"></a>
-      <a href="${appleUrl}"   target="_blank" rel="noopener noreferrer" class="play-button apple" aria-label="Apple Music"></a>
-      <button class="play-button share" id="panelShare" title="Paylaş"></button>
-    </div>
-    ${albumObj.desc ? `<h4 style="margin-top:16px;">Açıklama</h4><p>${albumObj.desc}</p>` : ""}
-    ${tracksHtml}
-  `;
-
-  // Eski içerikleri temizle ve yeni içeriği yerleştir
-  const siblings = [...panelContent.children].filter(el => el.id !== "panelCover" && !el.classList.contains("panel-skeleton"));
-  siblings.forEach(el => el.remove());
-  coverImg.insertAdjacentHTML("afterend", extraHtml);
-
-  coverImg.src = imgUrl;
-  coverImg.alt = albumObj.title;
-
-  const onReady = () => {
-    skeleton?.remove();
+  const showCover = () => {
+    skeleton.remove();
     coverImg.style.display = "block";
-    applyPanelBackground(coverImg, panelEl);
+    applyPanelBackground(coverImg, panel);
   };
-  if ("decode" in coverImg) {
-    coverImg.decode().then(onReady).catch(() => coverImg.onload = onReady);
-  } else {
-    if (coverImg.complete && coverImg.naturalWidth) onReady();
-    else coverImg.onload = onReady;
-  }
 
-  // Paneli aç
-  panelEl.classList.add("open");
-  overlayEl?.classList.add("open");
-  if (window.innerWidth <= 640) document.body.classList.add("no-scroll");
-
-  // === PAYLAŞ (PNG) — Tam panel + istenmeyen butonları çıkar, köşeleri keskin yap, numaraları güvenli yaz, alt yazı ekle ===
-  const shareBtn = document.getElementById("panelShare");
-  if (shareBtn) {
-    shareBtn.onclick = async () => {
-      const panelEl = document.getElementById("panel");
-      const contentEl = document.getElementById("panelContent");
-      if (!panelEl || !contentEl) return;
-
-      const panelRect = panelEl.getBoundingClientRect();
-      const panelWidthPx = `${Math.round(panelRect.width)}px`;
-
-      try {
-        const canvas = await html2canvas(panelEl, {
-          backgroundColor: "#0a0a0a",
-          scale: 2,
-          useCORS: true,
-          scrollX: 0,
-          scrollY: 0,
-          onclone: (doc) => {
-            const p = doc.getElementById("panel");
-            const c = doc.getElementById("panelContent");
-
-            // — Paneli tam boy ve köşeli yap
-            if (p) {
-              p.style.position  = "static";
-              p.style.transform = "none";
-              p.style.height    = "auto";
-              p.style.maxHeight = "none";
-              p.style.width     = panelWidthPx;
-              p.style.boxShadow = "none";
-              p.style.borderRadius = "0";
-              p.style.borderTopLeftRadius  = "0";
-              p.style.borderTopRightRadius = "0";
-            }
-            if (c) {
-              c.style.height    = "auto";
-              c.style.maxHeight = "none";
-              c.style.overflow  = "visible";
-            }
-
-            // — Görselde istemediklerini kaldır
-            doc.getElementById("panelClose")?.remove();
-            doc.querySelector(".drag-handle")?.remove();
-            doc.querySelector(".play-buttons")?.remove();
-            doc.getElementById("panelOverlay")?.remove();
-
-            // — SAĞLAM SAYILANDIRMA: listelerde gerçek numara span'ı oluştur
-            doc.querySelectorAll("#panelContent ol").forEach((ol) => {
-              ol.style.listStyle = "none";
-              ol.style.margin = "0";
-              ol.style.padding = "0";
-
-              Array.from(ol.querySelectorAll("li")).forEach((li, idx) => {
-                // Li içeriğini iki sütuna böl: numara + metin
-                const num = doc.createElement("span");
-                num.textContent = `${idx + 1}.`;
-                Object.assign(num.style, {
-                  display: "inline-block",
-                  width: "2.2ch",
-                  textAlign: "right",
-                  marginRight: ".6ch",
-                  fontVariantNumeric: "tabular-nums",
-                  opacity: "0.9"
-                });
-
-                const text = doc.createElement("span");
-                text.innerHTML = li.innerHTML;
-
-                li.innerHTML = "";
-                Object.assign(li.style, {
-                  display: "flex",
-                  alignItems: "baseline",
-                  lineHeight: "1.35",
-                  margin: ".2rem 0"
-                });
-                li.appendChild(num);
-                li.appendChild(text);
-              });
-            });
-          },
-        });
-
-        const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
-        if (!blob) return;
-
-        const file = new File([blob], "album.jpg", { type: "image/jpeg" });
-
-        if (navigator.canShare && navigator.canShare({ files: [file] })) {
-          await navigator.share({ files: [file], title: "Albüm" });
-        } else {
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement("a");
-          a.href = url; a.download = "album.jpg"; a.click();
-          URL.revokeObjectURL(url);
-        }
-      } catch (err) {
-        console.error("Paylaşım hatası:", err);
-      }
-    };
+  if (coverImg.decode) coverImg.decode().then(showCover).catch(showCover);
+  else {
+    coverImg.onload = showCover;
+    coverImg.onerror = showCover;
   }
 }
 
-/* =============================
-   Scroll arrow + hero line
-============================= */
-function ensureScrollArrow(threshold = 0.60){  
-  const arrowEl = document.querySelector('#siteHeader .scroll-down');
-  if (arrowEl && window.scrollY < 32) {
-    arrowEl.classList.add('intro');
-    arrowEl.addEventListener('animationend', () => {
-      arrowEl.classList.remove('intro');
-    }, { once: true });
+async function sharePanel(album) {
+  if (typeof html2canvas === "undefined") return;
+  try {
+    const canvas = await html2canvas(panel, {
+      backgroundColor: "#0a0a0a",
+      scale: 2,
+      useCORS: true,
+      scrollX: 0,
+      scrollY: 0,
+      onclone: (doc) => {
+        doc.getElementById("panelClose")?.remove();
+        doc.querySelector(".drag-handle")?.remove();
+        doc.querySelector(".play-buttons")?.remove();
+      }
+    });
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
+    if (!blob) return;
+    const file = new File([blob], `${slugify(album.artist)}-${slugify(album.title)}.jpg`, { type: "image/jpeg" });
+    if (navigator.canShare?.({ files: [file] })) {
+      await navigator.share({ files: [file], title: `${album.artist} - ${album.title}` });
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = file.name;
+    a.click();
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    console.error("Paylaşım hatası:", err);
   }
+}
 
-  const header = document.getElementById("siteHeader");
-  if (!header) return;
+function openPanelFromData(album, cardEl) {
+  lastFocused = cardEl || document.activeElement;
+  if (!album || !panel || !panelContent || !panelTitle) return;
 
-  let arrow = header.querySelector(".scroll-down");
-  let line  = header.querySelector(".hero-line");
+  panelTitle.textContent = `${album.artist} - ${album.title}`;
+  const yearNode = ensureHeaderYearNode();
+  if (yearNode) yearNode.textContent = album.year ? String(album.year) : "";
 
-  if (!arrow) {
-    arrow = document.createElement("div");
-    arrow.className = "scroll-down";
-    arrow.innerHTML = `<svg width="36" height="36" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v14m0 0l-6-6m6 6l6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-    header.appendChild(arrow);
+  const coverImg = document.createElement("img");
+  coverImg.id = "panelCover";
+  coverImg.className = "album-cover";
+  coverImg.loading = "lazy";
+  coverImg.decoding = "async";
+  renderPanelContent(album, coverImg);
+
+  panel.classList.add("open");
+  document.getElementById("panelOverlay")?.classList.add("open");
+  if (window.innerWidth <= 640) document.body.classList.add("no-scroll");
+  panelCloseBtn?.focus?.({ preventScroll: true });
+}
+
+function openFromHash() {
+  const match = location.hash.match(/^#\/([^/]+)\/([^/]+)\/?$/);
+  if (!match) {
+    if (panel?.classList.contains("open")) closePanel();
+    return;
   }
-  if (!line) {
-    line = document.createElement("div");
-    line.className = "hero-line";
-    header.appendChild(line);
-  }
+  const key = `#/${match[1]}/${match[2]}`;
+  const album = albumIndex.get(key);
+  if (!album) return;
+  const card = [...document.querySelectorAll(".album")].find((el) => albumHash(el.__album) === key);
+  openPanelFromData(album, card);
+}
 
-  arrow.addEventListener("click", () => {
-    (document.getElementById("stage") || document.body)
-      .scrollIntoView({ behavior: "smooth", block: "start" });
+function renderAlbumCard(album) {
+  const el = document.createElement("div");
+  el.className = "album";
+  el.dataset.artist = album.artist;
+  el.dataset.title = album.title;
+  el.__album = album;
+  el.setAttribute("role", "button");
+  el.setAttribute("tabindex", "0");
+  el.setAttribute("aria-label", `${album.artist} - ${album.title} albümünü aç`);
+
+  const img = document.createElement("img");
+  img.src = album.coverUrl || "";
+  img.alt = album.title;
+  img.loading = "lazy";
+  img.decoding = "async";
+  img.width = 220;
+  img.height = 220;
+  img.crossOrigin = "anonymous";
+
+  const overlay = document.createElement("div");
+  overlay.className = "overlay";
+  overlay.append(text("strong", album.title, "title"), text("div", album.artist, "artist"));
+  el.append(img, overlay);
+  return el;
+}
+
+function bindPanelBehavior() {
+  panelCloseBtn?.addEventListener("click", closePanel);
+  document.getElementById("panelOverlay")?.addEventListener("click", closePanel);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && panel?.classList.contains("open")) closePanel();
   });
 
-  let lastActive = null;
-  function tick(){
-    const r  = header.getBoundingClientRect();
-    const hh = Math.max(1, r.height);
-    const topGone = Math.max(0, -r.top);
-    const max = Math.min(hh * 0.6, 500);
-    const sc  = Math.min(topGone, max);
-    const t   = max ? (sc / max) : 0;
+  if (!window.matchMedia("(max-width: 767px)").matches) return;
+  let startY = 0;
+  let currentY = 0;
+  let dragging = false;
+  const panelContentEl = document.getElementById("panelContent");
+  const panelHeader = document.querySelector("#panel header");
+  const dragHandle = document.querySelector(".drag-handle");
+  const overlayEl = document.getElementById("panelOverlay");
 
-    const isActive = t > threshold;
+  function onStart(e) {
+    const target = e.target;
+    const canDrag = panelHeader?.contains(target) || dragHandle?.contains(target) || panelContentEl?.scrollTop <= 0;
+    if (!canDrag) return;
+    dragging = true;
+    startY = e.touches[0].clientY;
+    currentY = startY;
+    panel.style.transition = "none";
+  }
 
-    if (isActive !== lastActive) {
-      line.classList.toggle("active", isActive);
-      line.style.opacity = isActive ? "1" : "0";
-      arrow.style.opacity = isActive ? "0" : "1";
-      arrow.style.pointerEvents = isActive ? "none" : "auto";
-      lastActive = isActive;
+  function onMove(e) {
+    if (!dragging) return;
+    currentY = e.touches[0].clientY;
+    const deltaY = Math.max(0, currentY - startY);
+    panel.style.transform = `translateY(${deltaY}px)`;
+    if (overlayEl) overlayEl.style.opacity = String(Math.max(0, 1 - deltaY / 240));
+  }
+
+  function onEnd() {
+    if (!dragging) return;
+    dragging = false;
+    const deltaY = Math.max(0, currentY - startY);
+    panel.style.transition = "transform 250ms ease";
+    if (deltaY > 140) closePanel();
+    else {
+      panel.style.transform = "";
+      if (overlayEl) overlayEl.style.opacity = "";
     }
+  }
+
+  panel.addEventListener("touchstart", onStart, { passive: true });
+  panel.addEventListener("touchmove", onMove, { passive: true });
+  panel.addEventListener("touchend", onEnd, { passive: true });
+  panel.addEventListener("touchcancel", onEnd, { passive: true });
+}
+
+function bindHero() {
+  const header = document.getElementById("siteHeader");
+  const arrow = header?.querySelector(".scroll-down");
+  const line = header?.querySelector(".hero-line");
+  arrow?.addEventListener("click", () => stage?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  arrow?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      stage?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  });
+  if (!header || !arrow || !line) return;
+
+  function tick() {
+    const r = header.getBoundingClientRect();
+    const t = Math.min(Math.max(0, -r.top) / Math.min(Math.max(1, r.height) * 0.6, 500), 1);
+    const active = t > 0.6;
+    line.classList.toggle("active", active);
+    line.style.opacity = active ? "1" : "0";
+    arrow.style.opacity = active ? "0" : "1";
+    arrow.style.pointerEvents = active ? "none" : "auto";
     requestAnimationFrame(tick);
   }
   requestAnimationFrame(tick);
 }
 
-/* =============================
-   Hash'ten açma
-============================= */
-function allCards(){ return [...document.querySelectorAll(".album")]; }
-function openFromHash(albumIndex){
-  const m = location.hash.match(/^#\/([^/]+)\/([^/]+)\/?$/);
-  if(!m){ if(panel?.classList.contains("open")) closePanel(); return; }
-  const [,a,t] = m;
-  const key = `#/${a}/${t}`;
-  const data = albumIndex.get(key);
-  if(!data) return;
-  const card = allCards().find(el => slugify(el.dataset.artist)===a && slugify(el.dataset.title)===t);
-  openPanelFromData(data, card || null);
-}
-
-// === Aşağı ok intro: çizgi aktifse/scroll varsa asla çalışmasın ===
-function setupArrowIntro({ delay = 600, scrollThreshold = 16 } = {}) {
-  const arrowEl = document.querySelector('#siteHeader .scroll-down');
-  const lineEl  = document.querySelector('#siteHeader .hero-line');
-  if (!arrowEl || !lineEl) return;
-
-  // zaten scroll olduysa ya da çizgi aktifse intro planlama
-  if (window.scrollY >= scrollThreshold || lineEl.classList.contains('active')) return;
-
-  let cancelled = false;
-  let timer = null;
-  let mo = null;
-
-  const cancel = () => {
-    if (cancelled) return;
-    cancelled = true;
-    if (timer) clearTimeout(timer);
-    mo?.disconnect?.();
-    window.removeEventListener('scroll', onScroll);
-    arrowEl.classList.remove('intro');
-  };
-
-  function onScroll() {
-    if (window.scrollY >= scrollThreshold) cancel();
+function bindGridNavigation() {
+  function cards() {
+    return [...document.querySelectorAll(".album")];
   }
-  window.addEventListener('scroll', onScroll, { passive: true });
-
-  // Çizgi class'ı değişirse anında iptal
-  mo = new MutationObserver(() => {
-    if (lineEl.classList.contains('active')) cancel();
-  });
-  mo.observe(lineEl, { attributes: true, attributeFilter: ['class'] });
-
-  // Gecikmeden sonra son kez kontrol edip fade başlat
-  timer = setTimeout(() => {
-    if (cancelled) return;
-    if (window.scrollY >= scrollThreshold || lineEl.classList.contains('active')) {
-      cancel(); return;
-    }
-    arrowEl.classList.add('intro');
-    arrowEl.addEventListener('animationend', () => {
-      // animasyon biter bitmez izleyicileri kapat
-      arrowEl.classList.remove('intro');
-      cancel();
-    }, { once: true });
-  }, delay);
-}
-
-/* =============================
-   Boot (Grid only)
-============================= */
-async function init() {
-  ensureScrollArrow(0.60);
-  setupArrowIntro();
-
-  stage        = document.getElementById("stage");
-  panel        = document.getElementById("panel");
-  panelTitle   = document.getElementById("panelTitle");
-  panelContent = document.getElementById("panelContent");
-  panelCloseBtn= document.getElementById("panelClose");
-
-  // Kalıcı GRID modu
-  stage.classList.add("grid-mode");
-
-  // Panel kapatma davranışları
-  if (panelCloseBtn) panelCloseBtn.addEventListener("click", closePanel);
-  panel?.addEventListener("click", (e) => { if (e.target === panel) closePanel(); });
-  document.addEventListener("click", (e) => {
-    if (!panel?.classList.contains("open")) return;
-    const isAlbum = e.target.closest?.(".album");
-    const isScroll= e.target.closest?.(".scroll-down, .hero-line");
-    const isPanel = e.target.closest?.("#panel");
-    if (!isAlbum && !isScroll && !isPanel) closePanel();
-  });
-
-  // === Mobil panel sürükle-kapat ===
-  if (window.matchMedia("(max-width: 767px)").matches) {
-    let startY = 0, currentY = 0, dragging = false, startedAtTop = false;
-
-    const OPEN_Y = 0;
-    const MAX_BLUR_PX = 6;
-    const panelContentEl = document.getElementById("panelContent");
-    const panelHeader  = document.querySelector("#panel header");
-    const dragHandle   = document.querySelector(".drag-handle");
-    const overlayEl    = document.getElementById("panelOverlay");
-
-    function setOverlayProgress(p){
-      const inv = Math.max(0, 1 - p);
-      overlayEl.style.opacity = (0.1 + 0.9 * inv).toString();
-      const blur = (MAX_BLUR_PX * inv);
-      overlayEl.style.backdropFilter = `blur(${blur}px)`;
-      overlayEl.style.webkitBackdropFilter = `blur(${blur}px)`;
-    }
-
-    function onStart(e){
-      const target = e.target;
-      const isHeaderDrag = panelHeader.contains(target) || dragHandle?.contains(target);
-      startedAtTop = isHeaderDrag || (panelContentEl.scrollTop <= 0);
-      if (!startedAtTop) return;
-
-      dragging = true;
-      startY = e.touches[0].clientY;
-      currentY = startY;
-      panel.style.transition = "none";
-      overlayEl.style.transition = "none";
-      setOverlayProgress(0);
-      document.body.classList.add("panel-dragging");
-    }
-
-    function onMove(e){
-      if (!dragging || !startedAtTop) return;
-      currentY = e.touches[0].clientY;
-      let deltaY = currentY - startY;
-      if (deltaY < 0) deltaY = 0;
-      panel.style.transform = `translateY(${deltaY}px)`;
-      const h = panel.getBoundingClientRect().height;
-      const threshold = h * 0.65;
-      const p = Math.min(1, deltaY / threshold);
-      setOverlayProgress(p);
-    }
-
-    function finishDrag(shouldClose){
-      panel.style.transition    = "transform 250ms ease";
-      overlayEl.style.transition = "opacity 250ms ease, backdrop-filter 250ms ease";
-
-      if (shouldClose) {
-        panel.style.transform = "translateY(100%)";
-        overlayEl.style.opacity = "0";
-        overlayEl.style.backdropFilter = "blur(0px)";
-        overlayEl.style.webkitBackdropFilter = "blur(0px)";
-
-        const done = () => {
-          panel.removeEventListener("transitionend", done);
-          panel.style.transform   = "";
-          panel.style.transition  = "";
-          overlayEl.style.transition = "";
-          overlayEl.style.opacity = "";
-          overlayEl.style.backdropFilter = "";
-          overlayEl.style.webkitBackdropFilter = "";
-          document.body.classList.remove("panel-dragging");
-          closePanel();
-        };
-        panel.addEventListener("transitionend", done, { once: true });
-
-      } else {
-        panel.style.transform = `translateY(${OPEN_Y}px)`;
-        overlayEl.style.opacity = "1";
-        overlayEl.style.backdropFilter = `blur(${MAX_BLUR_PX}px)`;
-        overlayEl.style.webkitBackdropFilter = `blur(${MAX_BLUR_PX}px)`;
-
-        const back = () => {
-          panel.removeEventListener("transitionend", back);
-          panel.style.transform   = "";
-          panel.style.transition  = "";
-          overlayEl.style.transition = "";
-          overlayEl.style.opacity = "";
-          overlayEl.style.backdropFilter = "";
-          overlayEl.style.webkitBackdropFilter = "";
-          document.body.classList.remove("panel-dragging");
-        };
-        panel.addEventListener("transitionend", back, { once: true });
-      }
-    }
-
-    function onEnd(){
-      if (!dragging || !startedAtTop) return;
-      dragging = false;
-      const deltaY = Math.max(0, currentY - startY);
-      const h = panel.getBoundingClientRect().height;
-      const threshold = Math.min(160, h * 0.27);
-      finishDrag(deltaY > threshold);
-    }
-
-    panel.addEventListener("touchstart", onStart,   { passive: true });
-    panel.addEventListener("touchmove",  onMove,    { passive: true });
-    panel.addEventListener("touchend",   onEnd,     { passive: true });
-    panel.addEventListener("touchcancel",onEnd,     { passive: true });
+  function getGridCols() {
+    const list = cards();
+    if (list.length <= 1) return 1;
+    const firstTop = list[0].offsetTop;
+    return list.filter((el) => el.offsetTop === firstTop).length || 1;
   }
-
-  document.addEventListener('touchmove', (e) => {
-    if (document.body.classList.contains('no-scroll')) {
-      const panelContent = document.getElementById('panelContent');
-      if (panelContent && panelContent.contains(e.target)) return;
+  document.addEventListener("keydown", (e) => {
+    const focusEl = document.activeElement;
+    if (!focusEl?.classList?.contains("album")) return;
+    const list = cards();
+    const index = list.indexOf(focusEl);
+    const cols = getGridCols();
+    const map = {
+      ArrowRight: index + 1,
+      ArrowLeft: index - 1,
+      ArrowDown: index + cols,
+      ArrowUp: index - cols
+    };
+    if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
+      focusEl.click();
+      return;
     }
-  }, { passive: false });
+    if (map[e.key] !== undefined && list[map[e.key]]) {
+      e.preventDefault();
+      list[map[e.key]].focus();
+    }
+  });
+}
 
-  // JSON yükle
-  let albumsData = [];
-  try {
-    const res = await fetch("albums.json");
-    if (!res.ok) throw new Error(res.statusText);
-    albumsData = await res.json();
-  } catch(err) {
-    console.error("albums.json yüklenemedi:", err);
-    document.getElementById("loader")?.insertAdjacentHTML("afterend", 
-      `<p class="error" role="alert">Albüm listesi yüklenemedi. Lütfen bağlantınızı kontrol edin.</p>`);
+function bindCursor() {
+  if (!window.matchMedia("(pointer: fine)").matches) return;
+  const cursor = document.getElementById("cursor");
+  if (!cursor) return;
+  document.body.classList.add("cursor-hide");
+  let x = window.innerWidth / 2;
+  let y = window.innerHeight / 2;
+  let cx = x;
+  let cy = y;
+  window.addEventListener("mousemove", (e) => {
+    x = e.clientX;
+    y = e.clientY;
+    cursor.classList.add("is-visible");
+  }, { passive: true });
+  document.addEventListener("mouseover", (e) => {
+    if (e.target.closest("a, button, .album, [role='button']")) cursor.classList.add("is-hover");
+  }, { passive: true });
+  document.addEventListener("mouseout", (e) => {
+    if (e.target.closest("a, button, .album, [role='button']")) cursor.classList.remove("is-hover");
+  }, { passive: true });
+  function loop() {
+    cx += (x - cx) * 0.25;
+    cy += (y - cy) * 0.25;
+    cursor.style.transform = `translate3d(${cx}px, ${cy}px, 0) translate(-50%,-50%)`;
+    requestAnimationFrame(loop);
   }
+  requestAnimationFrame(loop);
+}
 
-  // Observer (scroll reveal)
-  const observer = new IntersectionObserver((entries) => {
-    entries.forEach(entry => {
-      if (entry.isIntersecting) {
+async function renderAlbums() {
+  setLoading(true);
+  setStatus("");
+  stage.replaceChildren();
+  albumIndex = new Map();
+  try {
+    const albums = await loadAlbums();
+    if (!albums.length) {
+      setStatus("Henüz albüm eklenmemiş.");
+      return;
+    }
+
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (!entry.isIntersecting) return;
         entry.target.classList.add("show");
         observer.unobserve(entry.target);
-      }
+      });
+    }, { threshold: 0.25 });
+
+    albums.forEach((album) => {
+      albumIndex.set(albumHash(album), album);
+      const card = renderAlbumCard(album);
+      card.addEventListener("click", () => {
+        history.pushState(null, "", albumHash(album));
+        openPanelFromData(album, card);
+      });
+      stage.appendChild(card);
+      observer.observe(card);
+      cacheImage(album.coverUrl);
     });
-  }, { threshold: 0.35 });
-
-  const albumIndex = new Map();
-  const loader = document.getElementById("loader");
-  let loaded = 0;
-  const total = albumsData.length;
-
-  for (const d of albumsData) {
-    const cover = d.cover;
-    const im = cacheImage(cover);
-    try { await im.decode?.(); } catch {}
-
-    const el = document.createElement("div");
-    el.className = "album";
-    el.dataset.artist = d.artist;
-    el.dataset.title  = d.title;
-    el.dataset.desc   = d.desc || "";
-    if (d.year)    el.dataset.year    = d.year;
-    if (d.spotify) el.dataset.spotify = d.spotify;
-    if (d.ytmusic) el.dataset.ytmusic = d.ytmusic;
-    if (d.yt)      el.dataset.yt      = d.yt;
-    if (d.apple)   el.dataset.apple   = d.apple;
-
-    el.setAttribute("role","button");
-    el.setAttribute("tabindex","0");
-    el.setAttribute("aria-label", `${d.artist} — ${d.title} albümünü aç`);
-
-    el.innerHTML = `
-      <img src="${cover}" alt="${d.title}" loading="lazy" decoding="async" width="220" height="220">
-      <div class="overlay">
-        <strong class="title">${d.title}</strong>
-        <div class="artist">${d.artist}</div>
-      </div>
-    `;
-
-    albumIndex.set(albumHash(d.artist, d.title), { ...d, cover });
-    stage.appendChild(el);
-
-    // Scroll reveal
-    observer.observe(el);
-
-    const img = el.querySelector("img");
-    img.onload = img.onerror = () => {
-      loaded++;
-      if (loaded === total) loader?.style?.setProperty("display","none");
-    };
+    openFromHash();
+  } catch (err) {
+    console.error("Firestore albüm verisi yüklenemedi:", err);
+    setStatus("Albüm listesi yüklenemedi. Firebase yapılandırmasını kontrol edin.");
+  } finally {
+    setLoading(false);
   }
-
-  // Tıklama / Enter ile panel açma
-  stage.addEventListener("click", (e) => {
-    const card = e.target.closest(".album");
-    if (!card) return;
-    const key = albumHash(card.dataset.artist, card.dataset.title);
-    const data = albumIndex.get(key);
-    if (data) {
-      history.pushState(null, "", key);
-      openPanelFromData(data, card);
-    }
-  });
-  stage.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter") return;
-    const card = e.target.closest(".album");
-    if (!card) return;
-    const key = albumHash(card.dataset.artist, card.dataset.title);
-    const data = albumIndex.get(key);
-    if (data) {
-      history.pushState(null, "", key);
-      openPanelFromData(data, card);
-    }
-  });
-
-  window.addEventListener("hashchange", ()=>openFromHash(albumIndex), { passive: true });
-  openFromHash(albumIndex);
-
-  // Klavye navigasyon
-  function getGridCols(){
-    const cards = [...document.querySelectorAll(".album")];
-    if (cards.length <= 1) return 1;
-    const firstTop = cards[0].offsetTop;
-    let cols = 0;
-    for (const el of cards) {
-      if (el.offsetTop !== firstTop) break;
-      cols++;
-    }
-    return cols || 1;
-  }
-
-  function enableKeyboardNavigation() {
-    const cards = () => [...document.querySelectorAll(".album")];
-    document.addEventListener("keydown", (e) => {
-      const focusEl = document.activeElement;
-      if (!focusEl.classList.contains("album")) return;
-      const list = cards();
-      const index = list.indexOf(focusEl);
-      if (index === -1) return;
-      const cols = getGridCols();
-      let nextIndex = null;
-      switch (e.key) {
-        case "ArrowRight": nextIndex = index + 1; break;
-        case "ArrowLeft":  nextIndex = index - 1; break;
-        case "ArrowDown":  nextIndex = index + cols; break;
-        case "ArrowUp":    nextIndex = index - cols; break;
-        case "Enter":
-        case " ":
-          focusEl.click();
-          e.preventDefault();
-          return;
-        case "Escape":
-          closePanel();
-          return;
-      }
-      if (nextIndex !== null && list[nextIndex]) {
-        e.preventDefault();
-        list[nextIndex].focus();
-      }
-    });
-  }
-  enableKeyboardNavigation();
 }
 
-// === Panel Blur Dinamik FPS Tabanlı Optimizasyon (Aç/Kapat) ===
-(function(){
-  const panel = document.querySelector('.panel');
-  const overlay = document.getElementById('panelOverlay');
-  if (!panel || !overlay) return;
+async function init() {
+  stage = document.getElementById("stage");
+  panel = document.getElementById("panel");
+  panelTitle = document.getElementById("panelTitle");
+  panelContent = document.getElementById("panelContent");
+  panelCloseBtn = document.getElementById("panelClose");
+  stage?.classList.add("grid-mode");
 
-  let frames = 0;
-  let lastTime = performance.now();
-  let fps = 60;
-  let blurDisabled = false;
+  bindHero();
+  bindPanelBehavior();
+  bindGridNavigation();
+  bindCursor();
+  window.addEventListener("hashchange", openFromHash, { passive: true });
+  await renderAlbums();
+}
 
-  function disableBlur(){
-    panel.style.backdropFilter = 'none';
-    panel.style.webkitBackdropFilter = 'none';
-    overlay.style.backdropFilter = 'none';
-    overlay.style.webkitBackdropFilter = 'none';
-    overlay.style.background = 'rgba(0,0,0,0.65)';
-    blurDisabled = true;
-  }
+window.addEventListener("DOMContentLoaded", init);
 
-  function enableBlur(){
-    panel.style.backdropFilter = 'blur(12px)';
-    panel.style.webkitBackdropFilter = 'blur(12px)';
-    overlay.style.backdropFilter = 'blur(6px)';
-    overlay.style.webkitBackdropFilter = 'blur(6px)';
-    overlay.style.background = 'rgba(0,0,0,0.4)';
-    blurDisabled = false;
-  }
-
-  function checkFPS(){
-    const now = performance.now();
-    frames++;
-    if (now - lastTime >= 1000) {
-      fps = frames;
-      frames = 0;
-      lastTime = now;
-
-      if (fps < 15 && !blurDisabled) {
-        disableBlur();
-      } else if (fps >= 25 && blurDisabled) {
-        enableBlur();
-      }
-    }
-    requestAnimationFrame(checkFPS);
-  }
-  requestAnimationFrame(checkFPS);
-})();
-
-window.addEventListener('DOMContentLoaded', init);
-
-// --- Service Worker Register (PWA) ---
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("./sw.js").catch(console.error);

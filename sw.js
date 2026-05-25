@@ -1,7 +1,7 @@
 /* Album Site — Service Worker (No-API)
    Cache-first for covers, SWR for local assets
 */
-const VERSION = 'v2.0.0';
+const VERSION = 'v3.0.0';
 const STATIC_CACHE = `static-${VERSION}`;
 const IMG_CACHE = `img-${VERSION}`;
 
@@ -10,7 +10,10 @@ const PRECACHE_URLS = [
   './index.html',
   './style.css',
   './main.js',
-  './albums.json',
+  './firebase-client.js',
+  './firebase-config.js',
+  './admin.html',
+  './admin.js',
   './icons/apple-music.png',
   './icons/spotify.png',
   './icons/yt-music.png',
@@ -47,8 +50,13 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
 
-  // Yerel kapaklar ve resimler → cache-first
+  // Yerel ve Storage görselleri → cache-first
   if (/\.(png|jpe?g|webp|gif|svg)$/i.test(url.pathname)) {
+    event.respondWith(cacheFirst(req, IMG_CACHE));
+    return;
+  }
+
+  if (url.hostname === 'firebasestorage.googleapis.com') {
     event.respondWith(cacheFirst(req, IMG_CACHE));
     return;
   }

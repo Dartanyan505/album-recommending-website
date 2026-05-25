@@ -1,0 +1,16 @@
+{
+  "name": "albums-firebase",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "serve": "firebase emulators:start",
+    "deploy": "firebase deploy",
+    "seed": "node scripts/seed.mjs",
+    "check": "node --check main.js && node --check admin.js && node --check firebase-client.js && node --check firebase-config.js && node --check scripts/seed.mjs"
+  },
+  "devDependencies": {
+    "firebase-admin": "^13.6.0",
+    "firebase-tools": "^14.26.0"
+  }
+}

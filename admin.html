@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Albüm Admin</title>
+  <link rel="icon" href="icons/logo-192.png" type="image/png" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="admin-body">
+  <main class="admin-shell">
+    <header class="admin-topbar">
+      <div>
+        <h1>Albüm Admin</h1>
+        <p>Albüm ekle, düzenle, sil ve sıralamayı yönet.</p>
+      </div>
+      <a class="admin-button secondary" href="index.html">Siteye dön</a>
+    </header>
+
+    <section id="loginPanel" class="admin-card">
+      <form id="loginForm" class="admin-form">
+        <label>
+          Admin şifresi
+          <input id="adminPassword" type="password" autocomplete="current-password" required />
+        </label>
+        <div class="admin-actions">
+          <button class="admin-button" type="submit">Giriş yap</button>
+        </div>
+        <p id="loginMessage" class="admin-message" role="status"></p>
+      </form>
+    </section>
+
+    <section id="adminPanel" class="admin-grid hidden">
+      <form id="albumForm" class="admin-card admin-form">
+        <input id="albumId" type="hidden" />
+        <label>Sanatçı <input id="artist" required /></label>
+        <label>Albüm <input id="title" required /></label>
+        <label>Yıl <input id="year" /></label>
+        <label>Sıra <input id="order" type="number" step="1" value="0" /></label>
+        <label>Açıklama <textarea id="desc"></textarea></label>
+        <label>Parçalar <textarea id="tracks" placeholder="Her satıra bir parça"></textarea></label>
+        <label>Spotify <input id="spotify" type="url" /></label>
+        <label>YouTube Music <input id="ytmusic" type="url" /></label>
+        <label>Apple Music <input id="apple" type="url" /></label>
+        <label>Kapak görseli <input id="coverFile" type="file" accept="image/*" /></label>
+        <div class="admin-actions">
+          <button class="admin-button" type="submit">Kaydet</button>
+          <button id="resetForm" class="admin-button secondary" type="button">Temizle</button>
+        </div>
+        <p id="formMessage" class="admin-message" role="status"></p>
+      </form>
+
+      <section class="admin-card">
+        <div class="admin-topbar">
+          <h2>Albümler</h2>
+          <button id="refreshAlbums" class="admin-button secondary" type="button">Yenile</button>
+        </div>
+        <div id="adminAlbums" class="admin-list"></div>
+      </section>
+    </section>
+  </main>
+  <script type="module" src="admin.js"></script>
+</body>
+</html>
